@@ -1,0 +1,7 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html, body { height: 100%; }
+body { @apply bg-slate-50 text-slate-800 antialiased; }
+:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }

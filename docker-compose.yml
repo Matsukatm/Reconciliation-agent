@@ -1,0 +1,117 @@
+# Reconciliation Agent v2 - local / single-host deployment.  Usage:  cp .env.example .env  (edit)  &&  docker compose up --build
+x-backend-env: &backend-env
+  APP_ENV: ${APP_ENV:-development}
+  COOKIE_SECURE: ${COOKIE_SECURE:-false}
+  DATABASE_URL: postgresql+psycopg2://recon_app:${APP_DB_PASSWORD}@db:5432/${POSTGRES_DB}
+  SECRET_KEY: ${SECRET_KEY}
+  APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY}
+  REDIS_URL: redis://redis:6379/0
+  CELERY_BROKER_URL: redis://redis:6379/0
+  PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:3000}
+  ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000}
+  ALLOW_SELF_SIGNUP: ${ALLOW_SELF_SIGNUP:-true}
+  MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-10}
+  ACCESS_TTL_MIN: ${ACCESS_TTL_MIN:-15}
+  REFRESH_TTL_DAYS: ${REFRESH_TTL_DAYS:-7}
+  AI_ENABLED: ${AI_ENABLED:-false}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+  AI_DAILY_CAP_MICRO_USD: ${AI_DAILY_CAP_MICRO_USD:-1000000}
+  AI_GLOBAL_DAILY_CAP_MICRO_USD: ${AI_GLOBAL_DAILY_CAP_MICRO_USD:-10000000}
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_USER: ${SMTP_USER:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  SMTP_FROM: ${SMTP_FROM:-reconciliation@example.com}
+  SMTP_TLS: ${SMTP_TLS:-true}
+  WHATSAPP_TOKEN: ${WHATSAPP_TOKEN:-}
+  WHATSAPP_PHONE_ID: ${WHATSAPP_PHONE_ID:-}
+  WHATSAPP_TEMPLATE: ${WHATSAPP_TEMPLATE:-}
+  WHATSAPP_API_VERSION: ${WHATSAPP_API_VERSION:-v19.0}
+  DARAJA_TRUSTED_PROXY: ${DARAJA_TRUSTED_PROXY:-false}
+  ALLOW_INSECURE_WEBHOOKS: ${ALLOW_INSECURE_WEBHOOKS:-false}
+  ALLOW_PRIVATE_WEBHOOK_TARGETS: ${ALLOW_PRIVATE_WEBHOOK_TARGETS:-false}
+  UPLOAD_DIR: /data/uploads
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  migrate:                      # one-shot: runs Alembic AS THE OWNER, then exits
+    build: ./backend
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      <<: *backend-env
+      MIGRATION_DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+    depends_on:
+      db: { condition: service_healthy }
+    restart: "no"
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    environment: *backend-env
+    volumes: [uploads:/data/uploads]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    ports: ["5000:5000"]
+
+  worker:
+    build: ./backend
+    restart: unless-stopped
+    command: ["celery", "-A", "app.celery_app.celery", "worker", "-l", "info", "-c", "2"]
+    environment: *backend-env
+    volumes: [uploads:/data/uploads]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  beat:
+    build: ./backend
+    restart: unless-stopped
+    command: ["celery", "-A", "app.celery_app.celery", "beat", "-l", "info", "-s", "/tmp/celerybeat-schedule"]
+    environment: *backend-env
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        BACKEND_URL: http://backend:5000
+    restart: unless-stopped
+    depends_on:
+      backend: { condition: service_healthy }
+    ports: ["3000:3000"]
+
+volumes:
+  pgdata:
+  redisdata:
+  uploads:
